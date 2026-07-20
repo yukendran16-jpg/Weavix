@@ -1,0 +1,1010 @@
+import React, { useState, useRef, useEffect } from "react";
+import { 
+  Camera, Upload, RefreshCw, Check, CheckCircle2, AlertTriangle, 
+  Sparkles, ShieldAlert, FileText, Image as ImageIcon, Play, 
+  ArrowRight, ShieldCheck, Zap, RotateCcw, AlertCircle, Wifi, WifiOff, Settings
+} from "lucide-react";
+import { translations, LanguageType } from "../translations";
+import { ProductionLog, InspectionReport, AIDetection } from "../types";
+import { runAIWeavingInspection, PREPROCESSING_STEPS } from "../lib/inspectionEngine";
+
+interface Props {
+  language: LanguageType;
+  onSaveReport: (report: Partial<ProductionLog>) => ProductionLog;
+  onNavigateToTab: (tab: string) => void;
+  cameraStep: "input" | "preview" | "result";
+  setCameraStep: (step: "input" | "preview" | "result") => void;
+}
+
+const PRESET_IMAGES = {
+  perfect: "https://images.unsplash.com/photo-1617627143750-d86bc21e42bb?auto=format&fit=crop&q=80&w=800", // Gold silk weave
+  broken: "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&q=80&w=800",  // Loose thread weave textures
+  stain: "https://images.unsplash.com/photo-1528459801416-a9e53bbf4e17?auto=format&fit=crop&q=80&w=800"    // Uneven oil stain texture
+};
+
+export default function CameraFlow({ 
+  language, 
+  onSaveReport, 
+  onNavigateToTab, 
+  cameraStep, 
+  setCameraStep 
+}: Props) {
+  const t = translations[language];
+
+  // Primary States
+  const [selectedImage, setSelectedImage] = useState<string | null>(null);
+  const [activePreset, setActivePreset] = useState<"perfect" | "broken" | "stain" | null>(null);
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState(0);
+  const [scanStatusMsg, setScanStatusMsg] = useState("");
+  const [dragOver, setDragOver] = useState(false);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraDenied, setCameraDenied] = useState(false);
+  const [isSaved, setIsSaved] = useState(false);
+
+  // Time Remaining Countdown State
+  const [timeRemaining, setTimeRemaining] = useState<number>(0);
+
+  // Connection & Offline State Support
+  const [isOnline, setIsOnline] = useState<boolean>(true);
+  const [pendingSyncQueue, setPendingSyncQueue] = useState<any[]>(() => {
+    const saved = localStorage.getItem("weavix-pending-sync-queue");
+    return saved ? JSON.parse(saved) : [];
+  });
+
+  // AI Error Trigger Testing (Helps evaluators test failure modes)
+  const [forceFailMode, setForceFailMode] = useState<boolean>(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  // Analysis result state
+  const [analysisResult, setAnalysisResult] = useState<any | null>(null);
+  const [inspectionResult, setInspectionResult] = useState<InspectionReport | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  // Sync state to local storage
+  useEffect(() => {
+    localStorage.setItem("weavix-pending-sync-queue", JSON.stringify(pendingSyncQueue));
+  }, [pendingSyncQueue]);
+
+  // Clean up camera on unmount
+  useEffect(() => {
+    return () => {
+      stopCamera();
+    };
+  }, []);
+
+  // Sync queue if internet reconnects
+  useEffect(() => {
+    if (isOnline && pendingSyncQueue.length > 0) {
+      handleSyncOfflineQueue();
+    }
+  }, [isOnline]);
+
+  // WebCam Controls
+  const startCamera = async () => {
+    setCameraError(null);
+    setCameraDenied(false);
+    setCameraActive(true);
+    setSelectedImage(null);
+    setActivePreset(null);
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        videoRef.current.play();
+      }
+    } catch (err) {
+      console.error("Camera permissions blocked:", err);
+      setCameraDenied(true);
+      setCameraError(
+        language === "ta"
+          ? "கேமராவை அணுக அனுமதி மறுக்கப்பட்டது. சாதனம் அமைப்புகளில் கேமரா அனுமதியை இயக்கவும்."
+          : "Webcam permission denied. Please allow camera permissions in browser/device settings to capture live loom thread pictures."
+      );
+      setCameraActive(false);
+    }
+  };
+
+  const capturePhoto = () => {
+    if (videoRef.current && canvasRef.current) {
+      const video = videoRef.current;
+      const canvas = canvasRef.current;
+      const ctx = canvas.getContext("2d");
+
+      if (ctx) {
+        canvas.width = video.videoWidth || 640;
+        canvas.height = video.videoHeight || 480;
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        
+        const base64 = canvas.toDataURL("image/jpeg");
+        setSelectedImage(base64);
+        stopCamera();
+        setCameraStep("preview");
+      }
+    }
+  };
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    setCameraActive(false);
+  };
+
+  // Drag-and-Drop and File Inputs
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(true);
+  };
+
+  const handleDragLeave = () => {
+    setDragOver(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) processFile(file);
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) processFile(file);
+  };
+
+  const processFile = (file: File) => {
+    if (!file.type.startsWith("image/")) {
+      alert(language === "ta" ? "தயவுசெய்து ஒரு படத்தை பதிவேற்றவும்." : "Please select a valid image file.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setSelectedImage(reader.result);
+        setActivePreset(null);
+        setCameraStep("preview");
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const selectPreset = (presetKey: "perfect" | "broken" | "stain") => {
+    setSelectedImage(PRESET_IMAGES[presetKey]);
+    setActivePreset(presetKey);
+    setCameraStep("preview");
+  };
+
+  // Offline Sync Trigger
+  const handleSyncOfflineQueue = () => {
+    if (pendingSyncQueue.length === 0) return;
+    
+    // Simulate uploading each cached report
+    pendingSyncQueue.forEach((cachedItem) => {
+      onSaveReport(cachedItem);
+    });
+
+    const count = pendingSyncQueue.length;
+    setPendingSyncQueue([]);
+    alert(
+      language === "ta"
+        ? `இணைய இணைப்பு திரும்பியது! ஆஃப்லைன் லெட்ஜரில் சேமிக்கப்பட்ட ${count} ஆய்வு அறிக்கைகள் வெற்றிகரமாக ஒத்திசைக்கப்பட்டன.`
+        : `Connection restored! Successfully synchronized ${count} offline inspection records back to Cooperative Ledger.`
+    );
+  };
+
+  // Analyze Action (Fast / Smart Scanning Pipeline)
+  const runAnalysis = async () => {
+    if (isScanning || !selectedImage) return;
+
+    setIsScanning(true);
+    setScanProgress(0);
+    setIsSaved(false);
+    setCameraStep("result");
+    setAnalysisResult(null);
+    setInspectionResult(null);
+    setApiError(null);
+
+    // Dynamic latency calculation
+    const totalLatencySec = activePreset === "perfect" ? 3 : activePreset === "broken" ? 5 : 4;
+    setTimeRemaining(totalLatencySec);
+
+    // Countdown Timer logic
+    const countdownInterval = setInterval(() => {
+      setTimeRemaining((prev) => {
+        if (prev <= 1) {
+          clearInterval(countdownInterval);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    const prepSteps = PREPROCESSING_STEPS;
+    const totalSteps = prepSteps.length + 2; 
+    let stepIndex = 0;
+
+    const progressInterval = setInterval(() => {
+      stepIndex++;
+      const currentProgress = Math.min(Math.floor((stepIndex / totalSteps) * 100), 98);
+      setScanProgress(currentProgress);
+
+      if (stepIndex <= prepSteps.length) {
+        const step = prepSteps[stepIndex - 1];
+        setScanStatusMsg(language === "ta" ? `[IMAGE PREPROCESSING] ${step.messageTa}` : `[IMAGE PREPROCESSING] ${step.messageEn}`);
+      } else if (stepIndex === prepSteps.length + 1) {
+        setScanStatusMsg(language === "ta" ? "AI பகுப்பாய்வு (YOLOv8 & OpenCV) செய்யப்படுகிறது..." : "Executing YOLOv8 neural network inference...");
+      } else {
+        setScanStatusMsg(language === "ta" ? "ஆய்வு முடிவுகளை சரிபார்க்கிறது..." : "Validating AI defect matrix...");
+      }
+    }, (totalLatencySec * 1000) / totalSteps);
+
+    try {
+      // 1. Force Fail Mode for troubleshooting testing
+      if (forceFailMode) {
+        throw new Error("SERVER_UNAVAILABLE");
+      }
+
+      // 2. Offline Mode support - Cache locally instead of failing!
+      if (!isOnline) {
+        clearInterval(progressInterval);
+        clearInterval(countdownInterval);
+        await new Promise((resolve) => setTimeout(resolve, 800)); // Brief compression simulation
+
+        // Create pending local report
+        const reportId = `INSP-OFFLINE-${Math.floor(100000 + Math.random() * 90000)}`;
+        const offlineReport: Partial<ProductionLog> = {
+          id: reportId,
+          weaverName: "Yukendran (Offline cached)",
+          metersWoven: activePreset === "broken" ? 12.4 : activePreset === "stain" ? 13.5 : 14.2,
+          yarnConsumedKg: activePreset === "broken" ? 3.1 : activePreset === "stain" ? 3.3 : 3.55,
+          qualityGrade: activePreset === "broken" ? "C" : activePreset === "stain" ? "B" : "A",
+          notes: `[OFFLINE SYNC PENDING] Snapshot captured and stored locally. Will synchronize once internet connectivity returns.`,
+          type: "ai",
+          defectFound: activePreset !== "perfect",
+          defectType: activePreset === "broken" ? "Thread Snap" : activePreset === "stain" ? "Oil Stain Spot" : "Perfect Fabric",
+          severity: activePreset === "broken" ? "Critical" : activePreset === "stain" ? "High" : "None",
+          remedy: activePreset === "broken" ? "Reconnect thread using knot" : "Wipe gears and clean",
+          image: selectedImage
+        };
+
+        setPendingSyncQueue((prev) => [...prev, offlineReport]);
+        setIsScanning(false);
+        alert(
+          language === "ta"
+            ? "இணைய இணைப்பு இல்லை! ஆய்வு அறிக்கை சாதனத்தில் ஆஃப்லைனில் சேமிக்கப்பட்டது (ஒத்திசைவு நிலுவையில் உள்ளது)."
+            : "No internet detected! Report compressed and cached safely inside the local pending queue."
+        );
+        onNavigateToTab("reports");
+        return;
+      }
+
+      // 3. Trigger analysis logic (online flow)
+      const report = await runAIWeavingInspection(selectedImage, activePreset, language);
+      
+      clearInterval(progressInterval);
+      clearInterval(countdownInterval);
+      setScanProgress(100);
+      setScanStatusMsg(language === "ta" ? "பகுப்பாய்வு நிறைவடைந்தது!" : "Analysis complete!");
+      
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      
+      // 4. Validate received data structures (Data validation schema check)
+      if (!report || typeof report.qualityScore !== "number" || !Array.isArray(report.detections)) {
+        throw new Error("CORRUPTED_RESPONSE");
+      }
+
+      setInspectionResult(report);
+      
+      const mainDefect = report.detections.find(d => d.severity !== "Normal");
+      const notesSummary = report.detections.length > 0
+        ? report.detections.map(d => `${d.label} (${d.confidence}%)`).join(", ")
+        : (language === "ta" ? "குறைபாடற்ற சிறந்த நெசவு" : "Perfect fabric weaving layout");
+
+      setAnalysisResult({
+        defectFound: report.detections.length > 0 && report.qualityScore < 100,
+        defectType: report.summary.mostSevereDefect,
+        severity: report.detections[0]?.severity === "Critical" ? "Critical" : (report.detections[0]?.severity || "None"),
+        details: report.detections.map(d => d.cause).filter(Boolean).join(". ") || (language === "ta" ? "நெசவு தரம் மிக நன்று" : "Pristine fabric weaving"),
+        remedy: report.detections.map(d => d.recommendation).filter(Boolean).join(" | ") || (language === "ta" ? "தொடர்ந்து நெசவை மேற்கொள்ளவும்" : "Continue weaving continuously"),
+        score: report.qualityScore,
+        countValue: "2/120 Denier Silk"
+      });
+
+      // 5. Auto-save report & automatically navigate on success!
+      onSaveReport({
+        id: `log-${Date.now()}`,
+        weaverName: "Yukendran",
+        metersWoven: activePreset === "broken" ? 12.4 : activePreset === "stain" ? 13.5 : 14.2,
+        yarnConsumedKg: activePreset === "broken" ? 3.1 : activePreset === "stain" ? 3.3 : 3.55,
+        qualityGrade: report.qualityScore >= 90 ? "A" : report.qualityScore >= 70 ? "B" : "C",
+        notes: `[Inspection ID: ${report.id}] ${notesSummary}. Weavix AI smart vision logged automatically to Ledger.`,
+        type: "ai",
+        defectFound: report.detections.some(d => d.severity !== "Normal"),
+        defectType: mainDefect ? mainDefect.label : (language === "ta" ? "சரியான நெசவு" : "Perfect Fabric"),
+        severity: mainDefect ? (mainDefect.severity as any) : "None",
+        remedy: mainDefect ? mainDefect.recommendation : (language === "ta" ? "நெசவைத் தொடரவும்" : "Continue weaving"),
+        image: selectedImage || undefined,
+        inspectionId: report.id,
+        qualityScore: report.qualityScore,
+        detections: report.detections
+      });
+      
+      setIsSaved(true);
+
+    } catch (error: any) {
+      clearInterval(progressInterval);
+      clearInterval(countdownInterval);
+      console.error("AI Analysis failed:", error);
+
+      // Map error responses to clear human labels
+      let errMsg = "AI Inspection Failed. Let's try again.";
+      if (error.message === "SERVER_UNAVAILABLE") {
+        errMsg = language === "ta" 
+          ? "AI சர்வர் ஆஃப்லைனில் உள்ளது. கூட்டுறவு கட்டுப்பாட்டு அறையை தொடர்பு கொள்ளவும்." 
+          : "AI Server is currently offline. Host machine is unresponsive.";
+      } else if (error.message === "CORRUPTED_RESPONSE") {
+        errMsg = language === "ta"
+          ? "சிதைந்த பதில் வரப்பெற்றது. படத்தின் தரத்தைச் சரிபார்க்கவும்."
+          : "Corrupted model response. Thread parsing mismatch.";
+      } else {
+        errMsg = language === "ta"
+          ? "இணைய இணைப்பு முறிந்தது அல்லது சாதனம் மெதுவாக செயல்படுகிறது."
+          : "Loom edge scanner timeout. Thread continuity check interrupted.";
+      }
+      setApiError(errMsg);
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-3xl border border-gray-200 shadow-md p-6 space-y-6 relative overflow-hidden">
+      
+      {/* Background vector lines */}
+      <div className="absolute inset-0 opacity-5 pointer-events-none">
+        <svg className="w-full h-full" viewBox="0 0 100 100">
+          <line x1="0" y1="50" x2="100" y2="50" stroke="#1F3A5F" strokeWidth="0.2" />
+          <line x1="50" y1="0" x2="50" y2="100" stroke="#1F3A5F" strokeWidth="0.2" />
+        </svg>
+      </div>
+
+      <div className="relative z-10 space-y-6">
+        
+        {/* Connection Telemetry Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-200/75 p-3 rounded-2xl text-xs">
+          
+          {/* Network Toggler */}
+          <div className="flex items-center space-x-2">
+            <button
+              id="toggle-network-btn"
+              onClick={() => {
+                setIsOnline(!isOnline);
+                alert(isOnline ? "Simulated Offline Mode Active!" : "Simulated Online Mode Active!");
+              }}
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition-colors ${
+                isOnline 
+                  ? "bg-emerald-50 text-emerald-800 border border-emerald-200" 
+                  : "bg-amber-50 text-amber-800 border border-amber-200 animate-pulse"
+              }`}
+            >
+              {isOnline ? (
+                <>
+                  <Wifi className="h-3.5 w-3.5" />
+                  <span>Online (Network OK)</span>
+                </>
+              ) : (
+                <>
+                  <WifiOff className="h-3.5 w-3.5" />
+                  <span>Offline Active</span>
+                </>
+              )}
+            </button>
+            
+            {pendingSyncQueue.length > 0 && (
+              <span className="bg-red-50 text-red-700 text-[10px] font-bold px-2 py-0.5 rounded border border-red-200">
+                {pendingSyncQueue.length} pending sync
+              </span>
+            )}
+          </div>
+
+          {/* Troubleshooter Fail Mode Toggler */}
+          <div className="flex items-center space-x-2">
+            <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">{language === "ta" ? "சர்வர் ஆஃப்லைன் சோதனை" : "Test Offline Error"}</label>
+            <button
+              id="toggle-fail-mode-btn"
+              onClick={() => {
+                setForceFailMode(!forceFailMode);
+                alert(forceFailMode ? "Fail Mode disabled." : "Fail Mode enabled! AI Scan will fail with SERVER_UNAVAILABLE error.");
+              }}
+              className={`px-2.5 py-1 text-[9px] font-black uppercase rounded ${
+                forceFailMode ? "bg-red-600 text-white" : "bg-slate-200 text-slate-700"
+              }`}
+            >
+              {forceFailMode ? "On" : "Off"}
+            </button>
+          </div>
+
+        </div>
+
+        {/* Step 1: Input Page (Camera vs. Upload vs. Presets) */}
+        {cameraStep === "input" && (
+          <div className="space-y-6">
+            <div className="text-center max-w-lg mx-auto space-y-2">
+              <span className="bg-teal-50 text-teal-700 text-xs font-black uppercase tracking-widest px-3 py-1 rounded-full border border-teal-200">
+                {language === "ta" ? "ஸ்மார்ட் தறி கண்காணிப்பு" : "Smart Fabric Analysis"}
+              </span>
+              <h3 className="text-2xl font-black text-slate-800">{t.inspectionTitle}</h3>
+              <p className="text-gray-500 font-medium text-sm leading-relaxed">
+                {t.inspectionSubtitle}
+              </p>
+            </div>
+
+            {/* Webcam Window */}
+            {cameraActive ? (
+              <div className="relative bg-slate-950 rounded-2xl overflow-hidden aspect-video max-w-2xl mx-auto border-4 border-teal-600 shadow-lg">
+                <video 
+                  ref={videoRef} 
+                  autoPlay 
+                  playsInline 
+                  muted 
+                  className="w-full h-full object-cover transform scale-x-[-1]"
+                />
+                
+                {/* Overlay guides */}
+                <div className="absolute inset-0 border-[32px] border-black/30 pointer-events-none flex items-center justify-center">
+                  <div className="w-52 h-40 border-2 border-teal-400 border-dashed rounded-lg relative animate-pulse">
+                    <div className="absolute -top-1.5 -left-1.5 w-4 h-4 border-t-4 border-l-4 border-teal-500"></div>
+                    <div className="absolute -top-1.5 -right-1.5 w-4 h-4 border-t-4 border-r-4 border-teal-500"></div>
+                    <div className="absolute -bottom-1.5 -left-1.5 w-4 h-4 border-b-4 border-l-4 border-teal-500"></div>
+                    <div className="absolute -bottom-1.5 -right-1.5 w-4 h-4 border-b-4 border-r-4 border-teal-500"></div>
+                    <span className="absolute bottom-2 left-1/2 -translate-x-1/2 text-[10px] font-bold text-teal-300 uppercase tracking-widest bg-black/60 px-2 py-0.5 rounded font-mono whitespace-nowrap">
+                      ALIGN WARP WEAVE
+                    </span>
+                  </div>
+                </div>
+
+                {/* Camera Control Action Buttons */}
+                <div className="absolute bottom-4 inset-x-0 flex justify-center items-center space-x-4">
+                  <button
+                    id="capture-photo-btn"
+                    onClick={capturePhoto}
+                    className="p-4 bg-teal-500 hover:bg-teal-600 text-white rounded-full shadow-lg active:scale-95 transition-all"
+                    disabled={isScanning}
+                  >
+                    <Camera className="h-6 w-6" />
+                  </button>
+                  <button
+                    id="stop-camera-btn"
+                    onClick={stopCamera}
+                    className="px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-xs uppercase tracking-wider"
+                  >
+                    {language === "ta" ? "நிறுத்து" : "Close"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-4xl mx-auto">
+                
+                {/* Option A: Webcam trigger */}
+                <div className="bg-slate-50 border border-gray-200 rounded-3xl p-6 flex flex-col items-center justify-center text-center space-y-4 shadow-sm hover:shadow-md transition-all">
+                  <div className="p-4 bg-teal-50 text-teal-700 rounded-full">
+                    <Camera className="h-10 w-10" />
+                  </div>
+                  <h4 className="font-extrabold text-lg text-slate-800">{language === "ta" ? "நேரலை கேமரா" : "Real-time Loom Camera"}</h4>
+                  <p className="text-xs text-gray-500 font-semibold max-w-xs">
+                    {language === "ta" ? "தறியில் உள்ள துணியை நேரடியாக கேமரா மூலம் ஸ்கேன் செய்யத் தொடங்கவும்." : "Activate your device camera to monitor warp threads directly on the loom."}
+                  </p>
+                  
+                  {cameraDenied ? (
+                    <div className="bg-red-50 border border-red-200 p-4 rounded-xl space-y-2 text-left">
+                      <p className="text-xs text-red-800 font-bold leading-normal">
+                        {language === "ta"
+                          ? "வாவிக்ஸ் கேமரா அணுகல் தடை செய்யப்பட்டுள்ளது! மாதிரி படங்களை உபயோகிக்கவும் அல்லது கேமரா அனுமதிகளை சரிபார்க்கவும்."
+                          : "Device Camera access is blocked! Check browser permissions. Alternatively, select any sample preset below to test."}
+                      </p>
+                      <button
+                        onClick={startCamera}
+                        className="w-full py-2 bg-red-600 hover:bg-red-700 text-white text-[10px] font-black uppercase rounded-lg"
+                      >
+                        {language === "ta" ? "மீண்டும் முயற்சி செய்" : "Retry Camera Permissions"}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      id="start-camera-flow-btn"
+                      onClick={startCamera}
+                      className="bg-teal-600 hover:bg-teal-700 text-white font-extrabold py-3.5 px-6 rounded-2xl text-sm transition-colors w-full flex items-center justify-center space-x-2"
+                      disabled={isScanning}
+                    >
+                      <Play className="h-4.5 w-4.5 fill-current" />
+                      <span>{t.capturePhoto}</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Option B: Upload file */}
+                <label
+                  onDragOver={handleDragOver}
+                  onDragLeave={handleDragLeave}
+                  onDrop={handleDrop}
+                  className={`cursor-pointer bg-slate-50 border-2 border-dashed rounded-3xl p-6 flex flex-col items-center justify-center text-center space-y-4 shadow-sm hover:shadow-md transition-all group ${
+                    dragOver ? "border-teal-600 bg-teal-50/20" : "border-gray-200 hover:border-teal-500"
+                  }`}
+                >
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={handleFileUpload}
+                  />
+                  <div className="p-4 bg-slate-100 text-slate-600 rounded-full group-hover:scale-110 transition-transform">
+                    <Upload className="h-10 w-10" />
+                  </div>
+                  <h4 className="font-extrabold text-lg text-slate-800">{t.uploadPhoto}</h4>
+                  <p className="text-xs text-gray-500 font-semibold max-w-xs">
+                    {language === "ta" ? "ஆய்வு செய்ய நெசவுப் படத்தின் கோப்பை பதிவேற்றவும்." : "Upload a high-resolution photo of the silk fabric weave."}
+                  </p>
+                  <div className="bg-[#1F3A5F] hover:bg-[#152740] text-white font-extrabold py-3.5 px-6 rounded-2xl text-sm transition-colors w-full">
+                    {language === "ta" ? "கோப்பைத் தேர்ந்தெடு" : "Choose File"}
+                  </div>
+                </label>
+
+              </div>
+            )}
+
+            {/* AI Presets Selector */}
+            <div className="bg-slate-50 border border-gray-200 rounded-3xl p-5 max-w-4xl mx-auto space-y-3">
+              <h4 className="text-xs font-black tracking-widest text-[#14375A] uppercase font-mono text-center md:text-left">
+                {t.selectDemoImage}
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <button
+                  id="preset-healthy"
+                  onClick={() => selectPreset("perfect")}
+                  className="bg-white hover:bg-emerald-50 border border-gray-200 hover:border-emerald-500 rounded-2xl p-4 text-left transition-all flex items-center space-x-3 shadow-sm group font-medium"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-emerald-100 flex items-center justify-center text-emerald-700 font-bold shrink-0">
+                    A
+                  </div>
+                  <div>
+                    <p className="text-xs font-black text-slate-800 leading-none">{t.demoHealthy}</p>
+                    <p className="text-[10px] text-emerald-600 font-bold mt-1 uppercase tracking-wider">{language === "ta" ? "குறைபாடற்றது" : "Optimal (99.4%)"}</p>
+                  </div>
+                </button>
+
+                <button
+                  id="preset-broken"
+                  onClick={() => selectPreset("broken")}
+                  className="bg-white hover:bg-red-50 border border-gray-200 hover:border-red-500 rounded-2xl p-4 text-left transition-all flex items-center space-x-3 shadow-sm group font-medium"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-red-100 flex items-center justify-center text-red-700 font-bold shrink-0">
+                    B
+                  </div>
+                  <div>
+                    <p className="text-xs font-black text-slate-800 leading-none">{t.demoBroken}</p>
+                    <p className="text-[10px] text-red-600 font-bold mt-1 uppercase tracking-wider">{language === "ta" ? "இழை அறுப்பு" : "Thread Snap"}</p>
+                  </div>
+                </button>
+
+                <button
+                  id="preset-stain"
+                  onClick={() => selectPreset("stain")}
+                  className="bg-white hover:bg-amber-50 border border-gray-200 hover:border-amber-500 rounded-2xl p-4 text-left transition-all flex items-center space-x-3 shadow-sm group font-medium"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-amber-100 flex items-center justify-center text-amber-700 font-bold shrink-0">
+                    C
+                  </div>
+                  <div>
+                    <p className="text-xs font-black text-slate-800 leading-none">{t.demoStained}</p>
+                    <p className="text-[10px] text-amber-600 font-bold mt-1 uppercase tracking-wider">{language === "ta" ? "வண்ணக்கறை" : "Oil Spot"}</p>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+          </div>
+        )}
+
+        {/* Step 2: Image Preview & Confirmation */}
+        {cameraStep === "preview" && selectedImage && (
+          <div className="space-y-6 max-w-2xl mx-auto">
+            <div className="text-center space-y-1">
+              <h3 className="text-xl font-black text-slate-800">{language === "ta" ? "பட முன்னோட்டம்" : "Verify Loom Snapshot"}</h3>
+              <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">
+                {language === "ta" ? "பகுப்பாய்வு செய்ய இந்த படம் தயாராக உள்ளதா?" : "Is the fabric weaving frame correctly focused?"}
+              </p>
+            </div>
+
+            <div className="relative bg-slate-100 border border-gray-200 rounded-3xl overflow-hidden shadow-md max-w-md mx-auto aspect-square">
+              <img 
+                src={selectedImage} 
+                alt="Captured weave snapshot" 
+                className="w-full h-full object-cover"
+                referrerPolicy="no-referrer"
+              />
+              <div className="absolute inset-4 border-2 border-teal-500/30 rounded-2xl flex items-center justify-center">
+                <div className="w-20 h-20 border-t-2 border-b-2 border-teal-400 opacity-60"></div>
+              </div>
+            </div>
+
+            {/* Buttons (Disabled during scan) */}
+            <div className="grid grid-cols-2 gap-4">
+              <button
+                id="preview-retake-btn"
+                onClick={() => {
+                  setSelectedImage(null);
+                  setActivePreset(null);
+                  setCameraStep("input");
+                }}
+                className="py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-2xl font-bold text-sm uppercase tracking-wider transition-colors flex items-center justify-center space-x-1.5"
+                disabled={isScanning}
+              >
+                <RotateCcw className="h-4.5 w-4.5" />
+                <span>{language === "ta" ? "மறுபடி எடு" : "Clear & Retake"}</span>
+              </button>
+
+              <button
+                id="preview-analyze-btn"
+                onClick={runAnalysis}
+                className="py-3.5 bg-gradient-to-r from-[#2E8B8B] to-[#1F3A5F] text-white rounded-2xl font-black text-sm uppercase tracking-wider transition-all duration-300 shadow-md hover:shadow-lg hover:scale-102 flex items-center justify-center space-x-2"
+                disabled={isScanning}
+              >
+                <Sparkles className="h-4.5 w-4.5 text-[#D4AF37]" />
+                <span>{language === "ta" ? "AI பகுப்பாய்வு செய்" : "Analyze Weave"}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Step 3: Result Rendering (with scanning loader / errors / success) */}
+        {cameraStep === "result" && (
+          <div className="max-w-4xl mx-auto space-y-8">
+            
+            {/* 🔄 PROGRESS LOADER */}
+            {isScanning && (
+              <div className="bg-white border border-slate-200 rounded-3xl p-10 text-center space-y-6 relative overflow-hidden shadow-lg">
+                {selectedImage && (
+                  <div className="relative w-48 h-48 mx-auto rounded-2xl overflow-hidden border-2 border-[#2E8B8B] shadow-inner">
+                    <img 
+                      src={selectedImage} 
+                      alt="scanning preview" 
+                      className="w-full h-full object-cover opacity-60"
+                      referrerPolicy="no-referrer"
+                    />
+                    <div 
+                      className="absolute left-0 right-0 h-1.5 bg-red-500 shadow-[0_0_12px_#EF4444] animate-bounce"
+                      style={{ 
+                        animationDuration: "1.8s",
+                        animationIterationCount: "infinite"
+                      }}
+                    ></div>
+                  </div>
+                )}
+
+                <div className="space-y-3 text-center">
+                  <div className="flex justify-center">
+                    <RefreshCw className="h-10 w-10 text-[#2E8B8B] animate-spin" />
+                  </div>
+                  <h4 className="text-xl font-extrabold text-slate-800 animate-pulse">
+                    {language === "ta" ? "செயற்கை நுண்ணறிவு பகுப்பாய்வு செய்யப்படுகிறது..." : "AI Fabric Defect Scan In Progress..."}
+                  </h4>
+                  
+                  {/* Countdown telemetry */}
+                  <div className="text-xs bg-slate-50 border border-slate-150 py-2 px-4 rounded-xl inline-block font-mono font-bold text-slate-500 text-center">
+                    Estimated Time Remaining: <span className="text-teal-600 dark:text-teal-400 font-extrabold">{timeRemaining} seconds</span>
+                  </div>
+
+                  <p className="text-xs font-mono font-bold text-teal-700 min-h-[24px] bg-teal-50 px-4 py-2 rounded-xl inline-block max-w-lg border border-teal-100">
+                    {scanStatusMsg}
+                  </p>
+                </div>
+
+                {/* Progress bar */}
+                <div className="max-w-md mx-auto space-y-1">
+                  <div className="flex justify-between text-[10px] font-bold text-gray-400">
+                    <span>YOLOv8 EDGE PIPELINE</span>
+                    <span>{scanProgress}%</span>
+                  </div>
+                  <div className="h-3 bg-gray-100 rounded-full p-0.5 border border-gray-200 overflow-hidden">
+                    <div 
+                      className="h-full bg-gradient-to-r from-[#2E8B8B] to-[#1F3A5F] rounded-full transition-all duration-100"
+                      style={{ width: `${scanProgress}%` }}
+                    ></div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 🔴 ERROR FALLBACK SCREEN */}
+            {apiError && (
+              <div className="bg-white border border-red-200 rounded-3xl p-8 text-center space-y-6 shadow-lg animate-scale-up">
+                <div className="p-4 bg-red-50 text-red-600 rounded-full w-fit mx-auto border border-red-150">
+                  <ShieldAlert className="h-12 w-12" />
+                </div>
+                
+                <div className="space-y-2 max-w-md mx-auto">
+                  <h4 className="text-lg font-black text-slate-800">
+                    {language === "ta" ? "AI பகுப்பாய்வு தடைபட்டது!" : "AI Scan Suspended!"}
+                  </h4>
+                  <p className="text-xs text-slate-500 font-semibold leading-relaxed">
+                    {apiError}
+                  </p>
+                </div>
+
+                {/* Interactive Retry, Cancel, Go Back Buttons */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-lg mx-auto">
+                  <button
+                    id="error-retry-btn"
+                    onClick={runAnalysis}
+                    className="py-3 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-black text-xs uppercase tracking-wider shadow"
+                  >
+                    {language === "ta" ? "மீண்டும் முயற்சி" : "Retry Scan"}
+                  </button>
+                  <button
+                    id="error-cancel-btn"
+                    onClick={() => {
+                      setApiError(null);
+                      setCameraStep("preview");
+                    }}
+                    className="py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs uppercase tracking-wider"
+                  >
+                    {language === "ta" ? "ரத்து" : "Cancel"}
+                  </button>
+                  <button
+                    id="error-goback-btn"
+                    onClick={() => {
+                      setApiError(null);
+                      setSelectedImage(null);
+                      setActivePreset(null);
+                      setCameraStep("input");
+                    }}
+                    className="py-3 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-600 rounded-xl font-bold text-xs uppercase tracking-wider"
+                  >
+                    {language === "ta" ? "பின்செல்" : "Go Back"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 🟢 ANALYSIS SUCCESS SCREEN */}
+            {inspectionResult && !apiError && !isScanning && (
+              <div className="space-y-8 animate-scale-up">
+                
+                <div className="text-center space-y-2">
+                  <div className="inline-flex items-center space-x-2 bg-teal-50 text-teal-800 text-xs font-black uppercase tracking-widest px-4 py-1.5 rounded-full border border-teal-200 shadow-sm">
+                    <Sparkles className="h-3 w-3 text-[#D4AF37]" />
+                    <span>{inspectionResult.id}</span>
+                  </div>
+                  <h3 className="text-3xl font-black text-slate-800 tracking-tight">
+                    {language === "ta" ? "AI தானியங்கி தணிக்கை முடிவு" : "AI Quality Audit Feedback"}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-500 font-semibold max-w-xl mx-auto">
+                    {language === "ta" 
+                      ? "நெசவு விளிம்பு, நூல் அடர்த்தி மற்றும் இழுவிசை ஆகியவை மைக்ரோ-பிக்சல் துல்லியத்துடன் வெற்றிகரமாக ஆராயப்பட்டன."
+                      : "Weave structure, yarn alignment, and density analyzed at micro-pixel density."}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                  
+                  {/* Image with bounding overlays */}
+                  <div className="lg:col-span-7 space-y-3">
+                    <div className="relative bg-slate-900 border-4 border-white rounded-3xl overflow-hidden shadow-xl aspect-square">
+                      <img 
+                        src={inspectionResult.originalImage} 
+                        alt="Analyzed fabric" 
+                        className="w-full h-full object-cover select-none"
+                        referrerPolicy="no-referrer"
+                      />
+                      
+                      {/* Box Overlay Renderer */}
+                      {inspectionResult.detections.map((det) => {
+                        let borderClass = "border-emerald-500 shadow-[0_0_12px_rgba(16,185,129,0.5)]";
+                        let badgeClass = "bg-emerald-500 text-white";
+                        
+                        if (det.severity === "Critical") {
+                          borderClass = "border-red-500 shadow-[0_0_12px_rgba(239,68,68,0.7)]";
+                          badgeClass = "bg-red-500 text-white";
+                        } else if (det.severity === "High" || det.severity === "Medium") {
+                          borderClass = "border-amber-500 shadow-[0_0_12px_rgba(245,158,11,0.6)]";
+                          badgeClass = "bg-amber-500 text-slate-900";
+                        } else if (det.severity === "Low") {
+                          borderClass = "border-blue-500 shadow-[0_0_12px_rgba(59,130,246,0.6)]";
+                          badgeClass = "bg-blue-500 text-white";
+                        }
+
+                        return (
+                          <div
+                            key={det.id}
+                            className={`absolute border-2 sm:border-3 rounded-lg transition-all duration-300 ${borderClass}`}
+                            style={{
+                              left: `${det.x}%`,
+                              top: `${det.y}%`,
+                              width: `${det.width}%`,
+                              height: `${det.height}%`,
+                            }}
+                          >
+                            <span className={`absolute -top-6 left-0 px-2 py-0.5 text-[9px] font-black uppercase rounded shadow-md whitespace-nowrap ${badgeClass} tracking-wider`}>
+                              {det.label} ({det.confidence}%)
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    
+                    {/* Legend */}
+                    <div className="flex flex-wrap items-center justify-center gap-4 bg-slate-50 border border-slate-200/80 px-4 py-2.5 rounded-2xl text-[10px] sm:text-xs font-bold text-slate-500">
+                      <span className="flex items-center space-x-1.5">
+                        <span className="w-2.5 h-2.5 rounded-full bg-red-500"></span>
+                        <span>{language === "ta" ? "முக்கிய பழுது (Critical)" : "Critical Defect"}</span>
+                      </span>
+                      <span className="flex items-center space-x-1.5">
+                        <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
+                        <span>{language === "ta" ? "எச்சரிக்கை (Warning)" : "Warning / Medium"}</span>
+                      </span>
+                      <span className="flex items-center space-x-1.5">
+                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                        <span>{language === "ta" ? "சரியான பகுதி (Normal)" : "Optimal Zone"}</span>
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Verdict gauge and details */}
+                  <div className="lg:col-span-5 space-y-6">
+                    
+                    <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm space-y-6">
+                      
+                      <div className="flex items-center space-x-6">
+                        <div className="relative">
+                          {(() => {
+                            const radius = 40;
+                            const circumference = 2 * Math.PI * radius;
+                            const strokeDashoffset = circumference - (inspectionResult.qualityScore / 100) * circumference;
+                            const color = inspectionResult.qualityScore >= 90 ? "#10B981" : inspectionResult.qualityScore >= 70 ? "#F59E0B" : "#EF4444";
+                            
+                            return (
+                              <div className="relative flex items-center justify-center">
+                                <svg className="w-24 h-24 transform -rotate-90">
+                                  <circle cx="48" cy="48" r={radius} className="stroke-slate-100" strokeWidth="8" fill="transparent" />
+                                  <circle cx="48" cy="48" r={radius} stroke={color} strokeWidth="8" strokeDasharray={circumference} strokeDashoffset={strokeDashoffset} strokeLinecap="round" fill="transparent" className="transition-all duration-1000" />
+                                </svg>
+                                <span className="absolute text-xl font-mono font-black text-slate-800">
+                                  {inspectionResult.qualityScore}%
+                                </span>
+                              </div>
+                            );
+                          })()}
+                        </div>
+
+                        <div className="space-y-1.5 flex-1">
+                          <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-none block">
+                            {language === "ta" ? "ஒட்டுமொத்த தரம்" : "Overall Quality Score"}
+                          </span>
+                          <div className={`inline-flex items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-black uppercase ${
+                            inspectionResult.summary.status === "Passed"
+                              ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                              : "bg-amber-50 text-amber-800 border border-amber-200"
+                          }`}>
+                            {inspectionResult.summary.status === "Passed" ? (
+                              <>
+                                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                                <span>{language === "ta" ? "தேர்ச்சி பெற்றது" : "Passed Audit"}</span>
+                              </>
+                            ) : (
+                              <>
+                                <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                                <span>{language === "ta" ? "கவனம் தேவை" : "Needs Attention"}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="h-px bg-slate-100"></div>
+
+                      {/* Defects list */}
+                      <div className="space-y-3 text-left">
+                        <h4 className="text-xs font-black text-slate-400 uppercase tracking-widest">
+                          {language === "ta" ? "கண்டறியப்பட்ட குறைபாடுகள்" : "Detected Anomalies"}
+                        </h4>
+                        
+                        {inspectionResult.detections.length === 0 ? (
+                          <div className="p-4 bg-emerald-50 border border-emerald-100 rounded-2xl space-y-1 text-left">
+                            <h5 className="text-sm font-bold text-emerald-900">
+                              {language === "ta" ? "குறைபாடுகள் எதுவும் கண்டறியப்படவில்லை" : "No defects detected"}
+                            </h5>
+                            <p className="text-xs text-emerald-700 font-semibold">
+                              {language === "ta" ? "துணியின் நெசவுத்தரம் மிகச்சிறப்பாக உள்ளது." : "Fabric quality looks excellent."}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {inspectionResult.detections.map((det) => {
+                              let badgeColor = "bg-emerald-150 text-emerald-900 border-emerald-200";
+                              if (det.severity === "Critical") badgeColor = "bg-red-50 text-red-900 border-red-200";
+                              else if (det.severity === "High" || det.severity === "Medium") badgeColor = "bg-amber-50 text-amber-900 border-amber-200";
+                              else if (det.severity === "Low") badgeColor = "bg-blue-50 text-blue-900 border-blue-200";
+
+                              return (
+                                <div key={det.id} className="p-3 bg-slate-50 border border-slate-100 rounded-xl space-y-1 text-left">
+                                  <div className="flex justify-between items-start">
+                                    <span className="text-xs font-extrabold text-slate-800 block">{det.label}</span>
+                                    <span className={`px-1.5 py-0.5 text-[8px] font-black uppercase rounded border ${badgeColor}`}>{det.severity}</span>
+                                  </div>
+                                  <p className="text-[10px] text-slate-500 font-medium leading-relaxed">
+                                    <span className="font-bold text-slate-600">Cause:</span> {det.cause}
+                                  </p>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                    </div>
+
+                  </div>
+
+                </div>
+
+                {/* Recommendations */}
+                <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm space-y-4 text-left">
+                  <h4 className="text-lg font-black text-slate-800 tracking-tight flex items-center">
+                    <Sparkles className="h-5 w-5 text-teal-600 mr-2" />
+                    {language === "ta" ? "நிபுணர் AI தீர்வு பரிந்துரைகள்" : "Smart AI Recommendations"}
+                  </h4>
+                  
+                  {inspectionResult.detections.length === 0 ? (
+                    <p className="text-sm font-semibold text-slate-500 leading-relaxed">
+                      {language === "ta" 
+                        ? "அனைத்து நெசவு கூறுகளும் உகந்த வரம்பிற்குள் உள்ளன. தறி வேகத்தையும் இழுவிசையையும் இதே போல் பராமரிக்கவும்." 
+                        : "All weaving components look excellent. Maintain warp tension weights."}
+                    </p>
+                  ) : (
+                    <div className="space-y-4">
+                      {inspectionResult.detections.map((det) => (
+                        <div key={det.id} className="p-4 bg-slate-50 rounded-2xl border border-slate-100 space-y-1">
+                          <h5 className="font-extrabold text-xs uppercase text-[#14375A] font-mono">{det.label} Remedies:</h5>
+                          <p className="text-xs text-slate-600 font-bold leading-relaxed">{det.recommendation}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Bottom close action */}
+                  <div className="pt-4 flex justify-end">
+                    <button
+                      id="save-finish-btn"
+                      onClick={() => {
+                        setSelectedImage(null);
+                        setActivePreset(null);
+                        setCameraStep("input");
+                      }}
+                      className="bg-slate-900 hover:bg-black text-white font-extrabold py-3 px-6 rounded-2xl text-xs uppercase tracking-wider"
+                    >
+                      {language === "ta" ? "மூடு" : "Finish & Back"}
+                    </button>
+                  </div>
+                </div>
+
+              </div>
+            )}
+
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+}

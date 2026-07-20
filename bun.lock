@@ -1,0 +1,263 @@
+import { AIDetection, InspectionReport } from "../types";
+
+export interface AIRecommendation {
+  title: string;
+  description: string;
+  priority: "High" | "Medium" | "Low";
+  estimatedTime: string;
+}
+
+export interface AIRecommendationsGrouped {
+  immediateActions: AIRecommendation[];
+  preventiveActions: AIRecommendation[];
+  bestPractices: AIRecommendation[];
+}
+
+export interface AIInsights {
+  mostCommonDefect: string;
+  likelyRootCause: string;
+  estimatedMaterialWastage: string;
+  estimatedProductivityImpact: string;
+  riskLevel: "Critical" | "High" | "Medium" | "Low" | "Normal";
+  overallWeavingConsistency: string;
+}
+
+export interface DetailedInspectionReport extends InspectionReport {
+  grade: string;
+  recommendations: AIRecommendationsGrouped;
+  insights: AIInsights;
+}
+
+export function getDetailedMockReport(
+  type: "perfect" | "broken" | "stain",
+  language: "en" | "ta"
+): DetailedInspectionReport {
+  const uniqueId = `INSP-${type === "perfect" ? "99321" : type === "broken" ? "40219" : "78410"}`;
+  const now = new Date();
+  const dateString = now.toLocaleDateString(language === "ta" ? "ta-IN" : "en-US", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+  if (type === "perfect") {
+    return {
+      id: uniqueId,
+      originalImage: "https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&w=800&q=80",
+      qualityScore: 98,
+      grade: "A+",
+      detections: [
+        {
+          id: "det-perf-1",
+          label: language === "ta" ? "சீரான நெசவு அடர்த்தி" : "Optimal Weave Density",
+          confidence: 99,
+          x: 10,
+          y: 10,
+          width: 80,
+          height: 80,
+          severity: "Normal",
+          cause: language === "ta" ? "நிலையான நூல் இழுவிசை" : "Uniform warp tension & optimal RPM",
+          recommendation: language === "ta" ? "தற்போதைய நெசவு வேகத்தை பராமரிக்கவும்" : "Maintain current weaving rhythm and speed",
+          repairTime: "0 Min",
+        }
+      ],
+      summary: {
+        totalDefects: 0,
+        mostSevereDefect: language === "ta" ? "குறைபாடற்றது" : "None",
+        inspectionTime: dateString,
+        processingTime: "1.2s",
+        status: "Passed"
+      },
+      recommendations: {
+        immediateActions: [],
+        preventiveActions: [
+          {
+            title: language === "ta" ? "தறி பாகங்களை சுத்தம் செய்தல்" : "Loom Cleaning & Dusting",
+            description: language === "ta" ? "தூசிகள் படிவதை தவிர்க்க தறி அச்சு மற்றும் ஷட்டில் பாகங்களை 4 மணி நேரத்திற்கு ஒருமுறை லேசாக துடைக்கவும்." : "Gently dust the loom reed and shuttle box every 4 hours to prevent lint accumulation.",
+            priority: "Low",
+            estimatedTime: "5 Min"
+          }
+        ],
+        bestPractices: [
+          {
+            title: language === "ta" ? "இழுவிசை கண்காணிப்பு" : "Tension Log Sync",
+            description: language === "ta" ? "ஒவ்வொரு 5 மீட்டருக்கு ஒருமுறை நூல் இழுவிசை அளவை (240g) சரிபார்த்து குறிப்பேட்டில் பதிவு செய்யவும்." : "Verify warp tension is stabilized at 240g every 5 meters of woven fabric.",
+            priority: "Low",
+            estimatedTime: "2 Min"
+          }
+        ]
+      },
+      insights: {
+        mostCommonDefect: language === "ta" ? "குறைபாடற்றது" : "None",
+        likelyRootCause: language === "ta" ? "மிகச்சிறந்த தறி பராமரிப்பு" : "Optimal mechanical loom maintenance & steady weaving tempo",
+        estimatedMaterialWastage: "0%",
+        estimatedProductivityImpact: language === "ta" ? "0% இழப்பு (அதிகபட்ச உற்பத்தி)" : "0% reduction (Maximum yield rate)",
+        riskLevel: "Normal",
+        overallWeavingConsistency: "99.4%"
+      }
+    };
+  }
+
+  if (type === "broken") {
+    return {
+      id: uniqueId,
+      originalImage: "https://images.unsplash.com/photo-1558271109-1f486fc70f36?auto=format&fit=crop&w=800&q=80",
+      qualityScore: 64,
+      grade: "C",
+      detections: [
+        {
+          id: "det-break-1",
+          label: language === "ta" ? "முறுக்கு நூல் அறுப்பு (Thread Break)" : "Thread Breakage",
+          confidence: 96,
+          x: 32,
+          y: 40,
+          width: 35,
+          height: 30,
+          severity: "Critical",
+          cause: language === "ta" ? "அதிகப்படியான நூல் இழுவிசை மற்றும் உராய்வு" : "High warp thread tension or dry harness reed friction",
+          recommendation: language === "ta" ? "அறுந்த பட்டு இழையை நெசவாளர் முடிச்சுப் போட்டு இணைக்கவும். இழுவிசையை சரிசெய்யவும்." : "Reconnect the snapped thread using a small weaver's knot. Check warp tension.",
+          repairTime: "2 Min"
+        },
+        {
+          id: "det-break-2",
+          label: language === "ta" ? "தளர்வான நூல்கள் (Loose Threads)" : "Loose Strands",
+          confidence: 88,
+          x: 68,
+          y: 20,
+          width: 18,
+          height: 25,
+          severity: "Medium",
+          cause: language === "ta" ? "ஷட்டில் அசைவில் சிறிய வேகம் குறைவு" : "Slight slackness during the shuttle pick-release loop",
+          recommendation: language === "ta" ? "ஷட்டில் வீல் மற்றும் அச்சுப் பகுதியை லேசாக துடைத்து எண்ணெய் இடவும்." : "Inspect the shuttle gears and apply a drop of loom oil to maintain speed consistency.",
+          repairTime: "4 Min"
+        }
+      ],
+      summary: {
+        totalDefects: 2,
+        mostSevereDefect: language === "ta" ? "முறுக்கு நூல் அறுப்பு (Critical)" : "Thread Breakage (Critical)",
+        inspectionTime: dateString,
+        processingTime: "1.9s",
+        status: "Needs Attention"
+      },
+      recommendations: {
+        immediateActions: [
+          {
+            title: language === "ta" ? "நெசவாளர் முடிச்சுப்போடுதல்" : "Tie Weaver's Knot",
+            description: language === "ta" ? "தறியை உடனடியாக நிறுத்தி, அறுந்த பட்டு நூலை கைகளால் முடிச்சுப்போட்டு இணைக்கவும்." : "Stop the loom instantly and manually tie the weaver's knot on warp line #12.",
+            priority: "High",
+            estimatedTime: "2 Min"
+          },
+          {
+            title: language === "ta" ? "இழுவிசை கட்டுப்பாடு" : "Adjust Warp Tension",
+            description: language === "ta" ? "இழுவிசை லீவரை 240g அளவிற்கு குறைக்கவும். தற்போது 280g உள்ளது, இது நூல் அறுபடுவதற்கு முக்கிய காரணம்." : "Reduce warp tension lever back to 240g. Current spike at 280g is causing yarn snap.",
+            priority: "High",
+            estimatedTime: "3 Min"
+          }
+        ],
+        preventiveActions: [
+          {
+            title: language === "ta" ? "ரீட் மற்றும் ஷட்டில் உயவு" : "Lubricate Reed Box",
+            description: language === "ta" ? "ரீட் பற்கள் மற்றும் விழுது கம்பிகளுக்கு தறி எண்ணெய் இடவும்." : "Apply standard loom oil to harness guide plates and shuttle sliders to minimize thread friction.",
+            priority: "Medium",
+            estimatedTime: "5 Min"
+          }
+        ],
+        bestPractices: [
+          {
+            title: language === "ta" ? "ஈரப்பதம் கட்டுப்பாடு" : "Monitor Relative Humidity",
+            description: language === "ta" ? "நெசவுக் கூடத்தின் ஈரப்பதத்தை 65%-70% அளவில் பராமரிப்பது நூல் வறண்டு அறுபடுவதை 40% வரை குறைக்கும்." : "Maintain loom shed humidity between 65%-70% to preserve silk yarn elasticity.",
+            priority: "Low",
+            estimatedTime: "Continuous"
+          }
+        ]
+      },
+      insights: {
+        mostCommonDefect: language === "ta" ? "நூல் அறுப்பு" : "Warp Thread Break",
+        likelyRootCause: language === "ta" ? "அதிகப்படியான இழுவிசை மற்றும் வறண்ட காலநிலை" : "Mechanical tension overload combined with low humidity in the loom shed",
+        estimatedMaterialWastage: "4.2%",
+        estimatedProductivityImpact: language === "ta" ? "15 நிமிட தறி நிறுத்தம்" : "15 minutes of loom downtime per thread break event",
+        riskLevel: "Critical",
+        overallWeavingConsistency: "74.8%"
+      }
+    };
+  }
+
+  // default to stain
+  return {
+    id: uniqueId,
+    originalImage: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=800&q=80",
+    qualityScore: 78,
+    grade: "B",
+    detections: [
+      {
+        id: "det-stain-1",
+        label: language === "ta" ? "எண்ணெய் கறை படிவு" : "Oil Contamination",
+        confidence: 91,
+        x: 12,
+        y: 48,
+        width: 38,
+        height: 30,
+        severity: "High",
+        cause: language === "ta" ? "நெசவு அச்சுக் கட்டையிலிருந்து மினரல் ஆயில் சொட்டுதல்" : "Excess lubricant or oil dripping from upper harness axle",
+        recommendation: language === "ta" ? "சோள மாவு அல்லது உலர் பொடி கொண்டு கறையை மெதுவாக ஒற்றி எடுக்கவும். அதிகப்படியான கிரீஸை துடைக்கவும்." : "Blot stain gently with dry powder or cornstarch to absorb grease. Wipe gear housing clean.",
+        repairTime: "5 Min"
+      },
+      {
+        id: "det-stain-2",
+        label: language === "ta" ? "இழை சீரற்ற சீரமைப்பு" : "Yarn Misalignment",
+        confidence: 84,
+        x: 48,
+        y: 12,
+        width: 24,
+        height: 20,
+        severity: "Low",
+        cause: language === "ta" ? "ஷட்டில் அச்சுக்கட்டையின் லேசான விலகல்" : "Minor displacement of the reed block guide pin",
+        recommendation: language === "ta" ? "விழுதுக் கம்பிகள் மற்றும் ரீட் கம்பிகளை லேசாக சீரமைக்கவும்." : "Adjust harness pins and make sure the reed plate is level across the loom width.",
+        repairTime: "3 Min"
+      }
+    ],
+    summary: {
+      totalDefects: 2,
+      mostSevereDefect: language === "ta" ? "எண்ணெய் கறை படிவு" : "Oil Contamination (High)",
+      inspectionTime: dateString,
+      processingTime: "1.6s",
+      status: "Needs Attention"
+    },
+    recommendations: {
+      immediateActions: [
+        {
+          title: language === "ta" ? "சோள மாவு கறை ஒற்றல்" : "Blot Saree Fabric",
+          description: language === "ta" ? "பாதிக்கப்பட்ட கறையின் மேல் சோள மாவு அல்லது உலர் தறி சாக் பவுடர் தூவி 2 நிமிடங்கள் கழித்து மெதுவாக துடைக்கவும்." : "Sprinkle clean chalk dust or cornstarch on the wet grease spot to absorb oil safely.",
+          priority: "Medium",
+          estimatedTime: "2 Min"
+        }
+      ],
+      preventiveActions: [
+        {
+          title: language === "ta" ? "உயவு எண்ணெய் அளவைக் குறைத்தல்" : "Control Gear Oiling Rate",
+          description: language === "ta" ? "நெசவு கியர் பாக்ஸிற்கு வாரத்திற்கு ஒருமுறை மட்டுமே எண்ணெய் இடவும். அதிகப்படியான எண்ணெயை உடனே துடைக்கவும்." : "Reduce gear box lubrication dosage. Wipe the upper harness guide rail to prevent gravity drips.",
+          priority: "High",
+          estimatedTime: "5 Min"
+        }
+      ],
+      bestPractices: [
+        {
+          title: language === "ta" ? "அச்சுகள் தினசரி சுத்தம்" : "Daily Reed Shield Inspection",
+          description: language === "ta" ? "நெசவு தொடங்கும் முன் ரீட் மற்றும் அச்சுப்பகுதியின் அடியில் கறை தடுப்பு கவசத்தை பொருத்தவும்." : "Inspect loom splash guards daily to ensure stray droplets do not reach the warp face.",
+          priority: "Low",
+          estimatedTime: "2 Min"
+        }
+      ]
+    },
+    insights: {
+      mostCommonDefect: language === "ta" ? "எண்ணெய் கறை" : "Oil Stains",
+      likelyRootCause: language === "ta" ? "தறி கியர் உயவு எண்ணெய் கசிவு" : "Over-lubrication of overhead harness sliders resulting in gravity dripping",
+      estimatedMaterialWastage: "1.8%",
+      estimatedProductivityImpact: language === "ta" ? "8 நிமிட கறை நீக்கும் வேலை" : "Minor delays during manual spot removal and fabric cleaning",
+      riskLevel: "Medium",
+      overallWeavingConsistency: "86.2%"
+    }
+  };
+}
